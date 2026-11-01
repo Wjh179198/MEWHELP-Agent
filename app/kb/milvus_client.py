@@ -142,7 +142,7 @@ def count(client, collection: str = COLLECTION) -> int:
         output_fields=["count(*)"]
     )[0]["count(*)"]
 
-def drop(client, collection: str = COLLECTION) -> list[dict]:
+def drop(client, collection: str = COLLECTION) -> None:
     if client.has_collection(collection):
         client.drop_collection(collection)
 
