@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     milvus_uri: str = "http://134.175.135.230:19530"  # ch04: Lite → Standalone
 
     database_url: str = "mysql+asyncmy://root:Wjh1113@@localhost:3306/MewHelp-Agent"
-
+    # ch04 混合检索 + 重排
+    rerank_model: str = "BAAI/bge-reranker-v2-m3"  # 上游真实名
+    recall_top_k: int = 50  # dense/BM25 各召回 Top-50
+    rerank_top_k: int = 10  # 精排出 Top-10
+    subquery_split: bool = True  # 一问多意图时按子句拆开各检索一遍再轮转合并(见 retrieval)
+    rerank_min_score: float = 0.3  # 重排最高分低于此 → 检索证据低,拒答
 
 settings = Settings()

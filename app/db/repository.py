@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import select, func
 
 import app.db.base as db          # 用模块属性引用,便于测试 monkeypatch async_session
 from app.db.model import KnowledgeChunk
@@ -45,6 +45,33 @@ async def mark_chunk_vectorized(chunk_id: int, vector_id: str) -> None:
             row.vector_id = vector_id
             row.vectorize_status = "done"
             await s.commit()
+
+async def list_chunks_by_content_types(content_types) -> list[KnowledgeChunk]:
+    """按 content_type 取块(文档类建库材料)。飞轮写回的块 content_type 不在这几类里,
+    所以按这个条件取到的就是「来自 data/kb/*.md 的那部分」,补库改文件时只动它们。"""
+    async with db.async_session() as session:
+        result = await session.execute(
+            select(KnowledgeChunk)
+            .where(KnowledgeChunk.content_type.in_(list(content_types)))
+            .order_by(KnowledgeChunk.id)
+        )
+        return list(result.scalars())
+
+async def count_chunks_by_status(status: str) -> int:
+    async with db.async_session() as s:
+        result = await s.execute(
+            select(func.count()).select_from(KnowledgeChunk)
+            .where(KnowledgeChunk.vectorize_status == status)
+        )
+        return int(result.scalar_one())
+
+async def count_chunks_by_content_types(content_types) -> int:
+    async with db.async_session() as s:
+        result = await s.execute(
+            select(func.count()).select_from(KnowledgeChunk)
+            .where(KnowledgeChunk.content_type.in_(list(content_types)))
+        )
+        return int(result.scalar_one())
 
 
 
