@@ -5,10 +5,26 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    # 必填,故意不给默认值。模型名是跟着账号走的,给一个默认值等于替学员猜:猜错不会在
+    # 启动时报错,而是在第一次调模型时抛一个看不懂的上游 401。没有默认值,缺了就在启动
+    # 时报 chat_model Field required,直接指向 .env。调优常量(top_k、步数、阈值这些)
+    # 是另一类,它们该留在代码里带默认值。
+    chat_model: str
+    # 三组上游各自直连,不经网关。base_url 和 key 跟着账号走,所以和 chat_model 一样必填;
+    # 嵌入和重排都在硅基流动、地址固定,给了默认值,只有 key 要填。
+    chat_base_url: str
+    chat_api_key: str
+    embed_base_url: str = "https://api.siliconflow.cn/v1"
+    embed_api_key: str
+    rerank_base_url: str = "https://api.siliconflow.cn/v1"
+    rerank_api_key: str
+
     # ch03 知识库检索
     embed_model_provider = "openai"
     embed_model: str = "BAAI/bge-m3"  # 上游真实名(无网关别名可用)
     milvus_uri: str = "http://134.175.135.230:19530"  # ch04: Lite → Standalone
+
+    database_url: str = "mysql+asyncmy://root:Wjh1113@@localhost:3306/MewHelp-Agent"
 
 
 settings = Settings()

@@ -1,11 +1,12 @@
 """milvus客户端"""
+import asyncio
+import functools
 from concurrent.futures import ThreadPoolExecutor
 from typing import List
 
-from mpmath import limit
+from pymilvus import MilvusClient, DataType, Function, FunctionType, AnnSearchRequest, RRFRanker
 
 from app.config import settings
-from pymilvus import MilvusClient, DataType, Function, FunctionType, AnnSearchRequest, RRFRanker
 
 DB_NAME = "rag_tutorial"
 COLLECTION = "knowledge"
@@ -20,6 +21,11 @@ _CLIENT: MilvusClient | None = None
 _ensured: set[str] = set()
 
 _OUTPUT = ["question", "answer", "section_path", "content_type", "category"]
+
+async def acall(fn, *args, **kwargs):
+    """在专用单线程上执行同步 pymilvus 调用(供 async 在线路径用)。"""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_EXECUTOR, functools.partial(fn, *args, **kwargs))
 
 def get_client(uri: str | None = None) -> MilvusClient:
     global _CLIENT
