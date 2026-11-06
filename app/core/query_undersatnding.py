@@ -2,7 +2,7 @@ import logging
 
 from pydantic import Field, BaseModel
 from app.core.prompts import QUERY_REWRITE_PROMPT
-from app.core.llm import get_chat_model
+from app.core.llm import get_chat_model, structured
 
 logger = logging.getLogger(__name__)
 
@@ -18,11 +18,11 @@ async def understand(query: str) -> dict:
     模型异常则回落原问题、扩展词留空:改写只是让检索更好命中,不是检索的前提条件,
     这一步挂了应该退化成「拿用户原话去查」,不该把整个请求带崩。"""
     model = get_chat_model()
-    model_with_structed = QUERY_REWRITE_PROMPT | model.with_structured_output(_Rewrite)
+    model_with_structed = QUERY_REWRITE_PROMPT | structured(_Rewrite)
 
     try:
-        rewrite = await model_with_structed.ainvoke({"query": query})
+        rewrite: _Rewrite = await model_with_structed.ainvoke({"query": query})
     except Exception as e:
         logger.error(f"query: 改写失败, error: {e}")
         return {"standard": query, "expand": []}
-    return {"standard": rewrite["standard"], "expand": rewrite["expand"]}
+    return {"standard": rewrite.standard, "expand": rewrite.expand}

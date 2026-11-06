@@ -4,6 +4,7 @@ from app.core.query_undersatnding import understand
 from app.core import retrieval
 
 from app.config import settings
+from app.core import selfcheck
 
 
 class FaqInput(BaseModel):
@@ -32,7 +33,12 @@ async def query_faq(keyword: str, category: str | None = None) -> dict:
         return {"sufficient": False, "source": "retrieval_low_conf",
                 "reason": f"检索证据不足(top={top_score:.3f})", "citations": []}
 
-    # todo 语义闸:生成前自评证据够不够
+    # 语义闸:生成前自评证据够不够
+    ev_texts = [f"{h['question']} {h['answer']}" for h in hits]
+    self_check_res = selfcheck.check_sufficent(query, ev_texts)
+    if not self_check_res["useful"]:
+        return {"sufficient": False, "source": "self_check",
+                "reason": self_check_res["reason"], "citations": []}
 
     # 首尾组装 + 编号
     arranged = retrieval.arrange_head_tail(hits)

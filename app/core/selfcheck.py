@@ -1,0 +1,28 @@
+import logging
+
+from pydantic import BaseModel, Field
+
+from app.core import llm
+
+logger = logging.getLogger(__name__)
+
+
+class _Check(BaseModel):
+    useful: bool = Field(description="证据是否足以回答")
+    reason: str = Field(default="", description="判断依据")
+
+async def check_sufficent(query: str, evidence_texts: list[str]) -> dict:
+    """生成前证据充分性自评。扁平字段 useful/reason(避开 glm-5.2 嵌套数组 502)。
+
+    模型异常按「证据不足」处理,不按「够用」放行。这道闸的职责就是拦住证据撑不住的回答,
+    它自己挂掉时无从判断够不够,放行等于把没过闸的内容直接送去生成,可能编出一段假政策。
+    判不足最多是让用户看到兜底话术、多走一次人工,代价小得多。这类问题会进飞轮池,
+    人工复审时看到证据其实够、却记着 self_check 兜底,正好是这道闸出过故障的线索。"""
+    evidence = "\n".join(f"[{i + 1}] {t}" for i, t in enumerate(evidence_texts)) or ("无证据")
+    try:
+        model = llm.structured(_Check)
+        res: _Check = await model.ainvoke({"query": query, "evidence": evidence})
+    except Exception as e:
+        logger.warning(f"证据自评失败, 按证据不足处理, query: {query}, evidence: {e}", exc_info=True)
+        return {"useful": False, "reason": "证据自评失败"}
+    return {"useful": bool(res.useful), "reason": res.reason or ""}
