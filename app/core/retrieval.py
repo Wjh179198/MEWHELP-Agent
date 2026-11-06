@@ -2,6 +2,7 @@ import re
 from app.config import settings
 from app.kb import milvus_client
 from app.core import embeddinig
+from app.core import rerank
 
 _CLAUSE = re.compile(r"[,，;；?？。]")
 _MIN_CLAUSE = 4          # 太短的碎片(「怎么办」)当不了子查询
@@ -63,7 +64,7 @@ async def search_knowledge(
                                          category=category, client=client,
                                           collection=collection, split=split)
                    for clause in clauses]
-            return _merge_round_robin(per)[:top_k]
+            return _merge_round_robin(per)
 
     if strategy == "bm25":
         def work():
@@ -92,7 +93,14 @@ async def search_knowledge(
 
     # 如果是hybrid_rerank则需要再次评估
     docs = [f"{hit["questions"]} {hit["answer"]}" for hit in hits]
-    # todo 利用评估模型评分
+    # 利用评估模型评分
+    ranked = await rerank.rerank(query, docs, top_n=top_k)
+    out = []
+    for idx, score in ranked:
+        h = dict(hits[idx]);
+        h["rerank_score"] = score
+        out.append(h)
+    return out
 
 
 
