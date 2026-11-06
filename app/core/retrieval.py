@@ -1,4 +1,6 @@
 import re
+from shlex import join
+
 from app.config import settings
 from app.kb import milvus_client
 from app.core import embeddinig
@@ -38,6 +40,11 @@ def _merge_round_robin(lists: list[list[dict]]) -> list[dict]:
                 seen_sec.add(sec)
                 out.append(h)
     return out + tail
+
+def arrange_head_tail(hits: list[dict]) -> list[dict]:
+    if len(hits) < 2:
+        return hits
+    return [hits[0], *hits[2:], hits[1]]
 
 
 async def search_knowledge(
