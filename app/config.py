@@ -31,5 +31,10 @@ class Settings(BaseSettings):
     rerank_top_k: int = 10  # 精排出 Top-10
     subquery_split: bool = True  # 一问多意图时按子句拆开各检索一遍再轮转合并(见 retrieval)
     rerank_min_score: float = 0.3  # 重排最高分低于此 → 检索证据低,拒答
+    # ch06 意图识别模型配置(先求准:默认大模型;降级路仅种子,本章不实现运行时)
+    intent_model: str = ""  # 意图识别模型名;空=回落 chat_model
+    intent_small_model: str = ""  # 降级路小模型(种子,未接运行时)
+    intent_mode: str = "accuracy"  # accuracy=只用大模型;cost=小模型判→低置信升级大模型(未实现)
+    intent_conf_threshold: float = 0.6  # cost 模式升级阈值(种子)
 
 settings = Settings()
