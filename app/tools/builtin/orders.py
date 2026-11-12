@@ -8,7 +8,7 @@ from typing import Annotated
 from langchain_core.tools import InjectedToolArg, tool
 from pydantic import Field
 
-
+from app.tools import registry
 from app.tools.business import order_snapshot, owns_order
 
 # 查不到和不是本人的单回同一句话。分开回就成了枚举 oracle:攻击者靠回答差异
@@ -43,3 +43,6 @@ async def query_product(
     }
 
 
+registry.register(registry.spec_from_langchain_tool(
+    query_order, source="builtin", inject_user_id=True))
+registry.register(registry.spec_from_langchain_tool(query_product, source="builtin"))

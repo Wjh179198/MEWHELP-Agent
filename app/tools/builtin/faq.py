@@ -5,6 +5,7 @@ from app.core import retrieval
 
 from app.config import settings
 from app.core import selfcheck
+from app.tools import registry
 
 
 class FaqInput(BaseModel):
@@ -51,5 +52,8 @@ async def query_faq(keyword: str, category: str | None = None) -> dict:
     return {"sufficient": True, "evidence": evidence, "citations": citations}
 
 
-
+# query_faq 走 RAG 管线(改写+混合检索+重排+自评,多次上游往返):远慢于默认 5s 给 30s;
+# 超时多为上游慢而非瞬时抖动,重试大概率仍超时纯烧时间 → max_retries=0(沿 ch05 NO_RETRY 的理由)
+registry.register(registry.spec_from_langchain_tool(
+    query_faq, source="builtin", timeout=30.0, max_retries=0))
 
