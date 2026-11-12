@@ -2,8 +2,9 @@
 import json
 import logging
 import re
+from typing import List
 
-from langchain_core.messages import HumanMessage, SystemMessage, AIMessage
+from langchain_core.messages import HumanMessage, SystemMessage, AIMessage, ToolMessage
 from langgraph.types import interrupt
 
 from app.core.confidence import compute_evidence_confidence, snapshot_from_hits
@@ -13,14 +14,14 @@ from app.core.prompts import SCRIPT_REPLY_OTHER, SCRIPT_REPLY_CHITCHAT, COMPLAIN
     REFUND_JUDGE_HINT, AGENT_SYSTEM
 from app.core.query_undersatnding import understand
 from app.core.retrieval import search_knowledge, arrange_head_tail
+from app.db import repository
 from app.graph.routing import INTENT_TO_ROUTE
 
 from app.core import memory, selfcheck, retrieval
 from app.config import settings
 
 from app.core.coref import resolve
-from app.tools import business
-
+from app.tools import business, registry, engine
 from app.core import query_undersatnding
 
 logger = logging.getLogger(__name__)
@@ -262,8 +263,7 @@ async def main_agent(state) -> dict:
     """ReAct 推理步:调模型(带工具),累加 steps 与 token 消耗。
     注:streaming=True 下 ChatOpenAI 默认不回传 usage_metadata;usage 回传已在
     get_chat_model 统一收口(ch09 stream_usage=True),这里不再单独 bind。"""
-    model = get_chat_model(streaming=True)
-    # todo 绑定工具
+    model = get_chat_model(streaming=True).bind_tools([spec.tool for spec in await registry.get_all_specs()])
     messages = _agent_messages(state)
     # todo 打印日志
     response: AIMessage = await model.ainvoke(messages)
@@ -277,10 +277,97 @@ async def main_agent(state) -> dict:
             "tokens_used": state.get("tokens_used", 0) + used_tokens}
 
 async def agent_tools(state) -> dict:
-    pass
+    """ReAct 行动步(ch08):一切工具经统一执行引擎。create_ticket(唯一写操作)走确认流——
+    参数齐则节点顶部 interrupt 推工单预览(interrupt 前只做纯计算,resume 重跑安全,照 fetch_order
+    范式);参数缺则交引擎按「校验拦下」回灌,模型自然向用户追问,不弹卡。
+    submit_refund 仍拦成前端退款表单(ch06 语义不变)。"""
+    last = state["messages"][-1]
+    conversation_id = state.get("conversation_id", 0)
+    user_id = state.get("user_id", "")
+    # 工具
+    specs = {spec.name: spec for spec in await registry.get_all_specs()}
+
+    # 建立工单确认
+    ticket_tool_calls = [tool_call for tool_call in last.tool_calls if tool_call["name"] == "create_ticket"]
+    first_ticket_tool_call = ticket_tool_calls[0]
+    ticket_spec = specs.get("create_ticket")
+    decision = None
+    if first_ticket_tool_call and ticket_spec is not None and engine.validate_args(ticket_spec, dict(first_ticket_tool_call.get("args") or {})) is None:
+        first_args = first_ticket_tool_call["args"]
+        decision = interrupt({"type": "confirm_ticket",
+                              "preview": {"ticket_type": first_args.get("ticket_type", "咨询"),
+                                          "description": first_args.get("description", "")}})
+
+
+    tool_messages = []
+    actions = list(state.get("suggested_actions", []))
+    not_owned = False
+    for tool_call in last.tool_calls:
+        if tool_call["name"] == "submit_refund":
+            if not business.owns_order(user_id, str(tool_call["args"].get("order_id") or "")):
+                not_owned = True
+                tool_messages.append(ToolMessage(
+                    content="没有找到这位用户的这笔订单,本次不发起退款。请如实告知没查到,"
+                            "并让用户从下面列出的订单里选一笔,不要再调用任何工具。",
+                    tool_call_id=tool_call["id"], name="submit_refund", status="error"))
+                continue
+            actions.append({"type": "refund_form",
+                            "draft": {"order_id": tool_call["args"].get("order_id", ""),
+                                      "reason": tool_call["args"].get("reason")}})
+            tool_messages.append(ToolMessage(
+                content="已把『提交退款工单』选项交给用户确认。请用一句话说明这一单可以退款并停止,不要再调用任何工具。",
+                tool_call_id=tool_call["id"], name=tool_call["name"], status="success",
+            ))
+        elif tool_call["name"] == "create_ticket" and decision is not None:
+            if tool_call == first_ticket_tool_call:
+                if isinstance(decision, dict) and decision.get("confirmed"):
+                    run = await engine.execute_tool_call(tool_call, conversation_id, specs, confirmed=True, deny_note=None, user_id=user_id,)
+                else:
+                    run = await engine.execute_tool_call(tool_call, conversation_id, specs, confirmed=False,
+                                                   deny_note="用户在工单预览卡片上点了取消,本次不建单。请勿再发起,除非用户再次明确要求。",
+                                                   user_id=user_id,)
+                tool_messages.append(run.tool_message)
+            else:
+                tool_messages.append(ToolMessage(content="一次只处理一个建工单请求,本次调用已忽略。",
+                                             tool_call_id=tool_call["id"], name="create_ticket",
+                                             status="error"))
+        else:
+            run = await engine.execute_tool_call(tool_call, conversation_id, specs, deny_note=None, user_id=user_id)
+            if tool_call["name"] == "query_order" and not business.owns_order(user_id, order_id=tool_call.get("args", {}).get("order_id") or ""):
+                not_owned = True
+            tool_messages.append(run.tool_message)
+    # 拒绝之后给一条出路:把他名下的单亮出来点选,否则他既查不到,也不知道自己的单号是多少
+    if not_owned:
+        actions.append({"type": "select_order", "orders": business.list_user_orders(user_id)})
+    out = {"messages": tool_messages}
+    if actions:
+        out["suggested_actions"] = actions
+    return out
+
+def resolve_answer(state) -> str:
+    """最终答复:确定性节点写在 state['answer'];Agent 答复取最后一条 AIMessage 文本。"""
+    if state.get("answer"):
+        return state["answer"]
+    for m in reversed(state.get("messages", [])):
+        if isinstance(m, AIMessage):
+            content = m.content
+            if isinstance(content, str):
+                return content
+            return "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return ""
 
 async def log_node(state) -> dict:
-    pass
+    """日志记录:留痕 intent/route/trace(可观测地基),并落 MySQL 一条 assistant 消息(审计)。"""
+    logger.info(
+        "turn conv=%s intent=%s route=%s resolved=%r trace=%s",
+        state.get("conversation_id"), state.get("intent"), state.get("route"),
+        state.get("resolved_query"), state.get("trace", {}),
+    )
+    answer = resolve_answer(state)
+    if state.get("conversation_id"):
+        await repository.append_message(state["conversation_id"], "assistant",
+                                        content=answer or None)
+    return {}
 
 
 
