@@ -1,9 +1,9 @@
 import datetime
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
 
 import app.db.base as db          # 用模块属性引用,便于测试 monkeypatch async_session
-from app.db.model import KnowledgeChunk, Ticket, Conversation, ToolAuditLog
+from app.db.model import KnowledgeChunk, Ticket, Conversation, ToolAuditLog, LowConfidenceQuestion, ReviewQueue
 
 
 # ---- ch03 知识库 chunk / 暂存表 ----
@@ -117,6 +117,53 @@ async def insert_tool_audit(
             error_message=error_message, retry_count=retry_count, duration_ms=duration_ms,
         ))
         await s.commit()
+
+
+async def fetch_unmatched_low_conf(limit: int) -> list[LowConfidenceQuestion]:
+    """飞轮处理游标:尚未归并(matched_review_id IS NULL)的池内问题,按 id 升序。"""
+    async with db.async_session() as s:
+        result = await s.execute(
+            select(LowConfidenceQuestion)
+            .where(LowConfidenceQuestion.matched_review_id.is_(None))
+            .order_by(LowConfidenceQuestion.id).limit(limit)
+        )
+        return list(result.scalars())
+
+async def list_review_candidates(limit: int = 200) -> list[dict]:
+    """查重候选:全部状态的缺口行(用户拍板:比全部,驳回即终审),updated_at 倒序截断防 token 爆。"""
+    async with db.async_session() as s:
+        result = await s.execute(
+            select(ReviewQueue.id, ReviewQueue.normalized_question)
+            .order_by(ReviewQueue.updated_at.desc()).limit(limit)
+        )
+        return [{"id": r.id, "normalized_question": r.normalized_question} for r in result]
+
+async def increment_occurrence(review_id: int) -> None:
+    """查重命中:只累加次数,状态不动(命中已驳回/已通过也一样——驳回即终审)。
+    原子 UPDATE,不走读改写,两批飞轮重叠时不丢计数。"""
+    async with db.async_session() as s:
+        await s.execute(
+            update(ReviewQueue)
+            .where(ReviewQueue.id == review_id)
+            .values(occurrence_count=ReviewQueue.occurrence_count + 1)
+        )
+        await s.commit()
+
+async def insert_review_item(normalized_question: str, ai_suggested_answer: str | None) -> int:
+    async with db.async_session() as s:
+        row = ReviewQueue(normalized_question=normalized_question,
+                          ai_suggested_answer=ai_suggested_answer)
+        s.add(row)
+        await s.commit()
+        return row.id
+
+async def set_matched_review(lcq_id: int, review_id: int) -> None:
+    async with db.async_session() as s:
+        row = await s.get(LowConfidenceQuestion, lcq_id)
+        if row is not None:
+            row.matched_review_id = review_id
+            await s.commit()
+
 
 
 
