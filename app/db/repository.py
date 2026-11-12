@@ -1,7 +1,9 @@
+import datetime
+
 from sqlalchemy import select, func
 
 import app.db.base as db          # 用模块属性引用,便于测试 monkeypatch async_session
-from app.db.model import KnowledgeChunk
+from app.db.model import KnowledgeChunk, Ticket, Conversation, ToolAuditLog
 
 
 # ---- ch03 知识库 chunk / 暂存表 ----
@@ -73,6 +75,48 @@ async def count_chunks_by_content_types(content_types) -> int:
         )
         return int(result.scalar_one())
 
+def _gen_ticket_no() -> str:
+    global _TICKET_SEQ
+    _TICKET_SEQ += 1
+    return f"T{datetime.now():%Y%m%d%H%M%S}{_TICKET_SEQ:03d}"
+
+async def create_ticket(conversation_id: int, description: str, ticket_type: str) -> str:
+    ticket_no = _gen_ticket_no()
+    async with db.async_session() as session:
+        session.add(Ticket(
+            ticket_no=ticket_no,
+            conversation_id=conversation_id,
+            description=description,
+            ticket_type=ticket_type,
+        ))
+        conv = await session.get(Conversation, conversation_id)
+        if conv is not None:
+            conv.status = "已转人工"
+        await session.commit()
+    return ticket_no
+
+async def insert_tool_audit(
+    conversation_id: int | None,
+    tool_call_id: str | None,
+    tool_name: str,
+    tool_source: str,
+    mcp_server: str | None,
+    arguments: dict | None,
+    result_summary: str | None,
+    status: str,
+    error_message: str | None,
+    retry_count: int,
+    duration_ms: int | None,
+) -> None:
+    """工具调用审计落一条。调用方(engine)自行 try/except——审计失败不许反拦工具执行。"""
+    async with db.async_session() as s:
+        s.add(ToolAuditLog(
+            conversation_id=conversation_id, tool_call_id=tool_call_id,
+            tool_name=tool_name, tool_source=tool_source, mcp_server=mcp_server,
+            arguments=arguments, result_summary=result_summary, status=status,
+            error_message=error_message, retry_count=retry_count, duration_ms=duration_ms,
+        ))
+        await s.commit()
 
 
 
