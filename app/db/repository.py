@@ -67,6 +67,17 @@ async def count_chunks_by_status(status: str) -> int:
         )
         return int(result.scalar_one())
 
+async def delete_knowledge_chunks(ids: list[int]) -> None:
+    """审核写回失败的回滚:删掉本次插入的 pending chunk,防重试造出重复知识条目。"""
+    if not ids:
+        return
+    async with db.async_session() as s:
+        for i in ids:
+            row = await s.get(KnowledgeChunk, i)
+            if row is not None:
+                await s.delete(row)
+        await s.commit()
+
 async def count_chunks_by_content_types(content_types) -> int:
     async with db.async_session() as s:
         result = await s.execute(
@@ -163,6 +174,32 @@ async def set_matched_review(lcq_id: int, review_id: int) -> None:
         if row is not None:
             row.matched_review_id = review_id
             await s.commit()
+
+async def get_review_detail(review_id: int) -> tuple[ReviewQueue, list[LowConfidenceQuestion]] | None:
+    """详情:缺口行 + 归并进来的原话流水(带 source/快照,审核人判断真缺还是没检到)。"""
+    async with db.async_session() as s:
+        item = await s.get(ReviewQueue, review_id)
+        if item is None:
+            return None
+        raws = list((await s.execute(
+            select(LowConfidenceQuestion)
+            .where(LowConfidenceQuestion.matched_review_id == review_id)
+            .order_by(LowConfidenceQuestion.id)
+        )).scalars())
+        return item, raws
+
+async def update_review_status(review_id: int, status: str, approved_answer: str | None = None) -> bool:
+    """仅「待审」可流转(通过/驳回都是终态);返回是否真的更新了。"""
+    async with db.async_session() as s:
+        row = await s.get(ReviewQueue, review_id)
+        if row is None or row.review_status != "待审":
+            return False
+        row.review_status = status
+        if approved_answer is not None:
+            row.approved_answer = approved_answer
+        await s.commit()
+        return True
+
 
 
 
