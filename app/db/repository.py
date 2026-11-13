@@ -236,6 +236,31 @@ async def count_messages_after(conversation_id: int, after_id: int | None) -> in
         return int((await s.execute(q)).scalar_one())
 
 
+async def create_conversation(user_id: str) -> int:
+    async with db.async_session() as s:
+        conv = Conversation(user_id=user_id)
+        s.add(conv)
+        await s.commit()
+        return conv.id
+
+async def append_message(
+    conversation_id: int,
+    role: str,
+    content: str | None = None,
+    tool_calls: list | None = None,
+    tool_call_id: str | None = None,
+) -> int:
+    async with db.async_session() as s:
+        msg = Message(
+            conversation_id=conversation_id,
+            role=role,
+            content=content,
+            tool_calls=tool_calls,
+            tool_call_id=tool_call_id,
+        )
+        s.add(msg)
+        await s.commit()
+        return msg.id
 
 
 
