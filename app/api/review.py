@@ -9,7 +9,6 @@ from app.db import repository
 from app.kb import dualwrite
 from app.kb.documents import Chunk, is_key
 from app.schema.review import ApproveRequest
-from app.kb import dualwrite
 
 logger = logging.getLogger(__name__)
 

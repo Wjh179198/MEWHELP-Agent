@@ -80,7 +80,7 @@ async def classify_intent(state) -> dict:
     判当前意图(应对物流→退款→物流漂移)。把归属出口 route 落进 State(供 _agent_messages 判注入、
     log 留痕;route_by_intent 条件边按同一 INTENT_TO_ROUTE 分流,单一来源不漂移)。"""
     query = state.get("resolved_query") or _user_text(state)
-    res = classify(query, history_text(state))
+    res = await classify(query, history_text(state))
     intent, confidence = res["intent"], res["confidence"]
     route = INTENT_TO_ROUTE.get(intent, "business")
     # todo ch09:意图进当前 trace 的 metadata+tag,Cost Control 按意图分堆
