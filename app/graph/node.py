@@ -10,6 +10,7 @@ from langgraph.types import interrupt
 from app.core.confidence import compute_evidence_confidence, snapshot_from_hits
 from app.core.intent import classify
 from app.core.llm import get_chat_model
+from app.core.observability import tag_intent
 from app.core.prompts import SCRIPT_REPLY_OTHER, SCRIPT_REPLY_CHITCHAT, COMPLAINT_REPLY_TEXT, FALLBACK_REPLY_TEXT, \
     REFUND_JUDGE_HINT, AGENT_SYSTEM
 from app.core.query_undersatnding import understand
@@ -83,7 +84,7 @@ async def classify_intent(state) -> dict:
     res = await classify(query, history_text(state))
     intent, confidence = res["intent"], res["confidence"]
     route = INTENT_TO_ROUTE.get(intent, "business")
-    # todo ch09:意图进当前 trace 的 metadata+tag,Cost Control 按意图分堆
+    tag_intent(intent, confidence)
     return {
         "intent": intent,
         "intent_confidence": confidence,
@@ -194,7 +195,11 @@ async def fallback_reply(state) -> dict:
         reason += f"self_check={state.get("trace", {}).get("self_check", "")}"
     walked_retrieval = bool(state.get("fallback_source"))
     snapshot = state.get("retrieved_snapshot") or ([] if walked_retrieval else None)
-    # todo 将兜底记录写进数据库中
+    # 将兜底记录写进数据库中
+    await repository.insert_low_confidence(
+        state.get("conversation_id"), _user_text(state), source, reason,
+        retrieved_chunks=snapshot,
+    )
     return {"answer": FALLBACK_REPLY,
             "suggested_actions": [{"type": "transfer_human"}],
             "trace": {"route": "fallback"}}
@@ -265,7 +270,6 @@ async def main_agent(state) -> dict:
     get_chat_model 统一收口(ch09 stream_usage=True),这里不再单独 bind。"""
     model = get_chat_model(streaming=True).bind_tools([spec.tool for spec in await registry.get_all_specs()])
     messages = _agent_messages(state)
-    # todo 打印日志
     response: AIMessage = await model.ainvoke(messages)
     usage = response.usage_metadata or {}
     used_tokens = usage.get("total_tokens", 0)

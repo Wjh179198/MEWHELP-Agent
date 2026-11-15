@@ -262,6 +262,43 @@ async def append_message(
         await s.commit()
         return msg.id
 
+async def insert_low_confidence(
+    conversation_id: int | None, raw_question: str, source: str, reason: str | None,
+    retrieved_chunks: list | None = None,
+) -> int:
+    async with db.async_session() as s:
+        row = LowConfidenceQuestion(
+            conversation_id=conversation_id, raw_question=raw_question,
+            source=source, reason=reason, retrieved_chunks=retrieved_chunks,
+        )
+        s.add(row)
+        await s.commit()
+        await s.refresh(row)
+        return row.id
+
+async def list_conversations(user_id: str, limit: int = 50) -> list[dict]:
+    """某用户的会话列表"""
+    async with db.async_session() as s:
+        conversations = list((await s.execute(
+            select(Conversation).where(Conversation.user_id == user_id)
+            .order_by(Conversation.id.desc()).limit(limit)
+        )).scalars())
+
+        out = []
+        for conversation in conversations:
+            first = (await s.execute(
+                select(Message.content).where(Message.conversation_id == conversation.id, Message.role == "user")
+                .order_by(Message.id).limit(1)
+            )).scalar()
+            out.append({
+                "id": conversation.id,
+                "status": conversation.status,
+                "preview": (first or "(空会话)")[:40],
+                "has_summary": bool(conversation.summary),
+                "update_at": conversation.updated_at.isoformat() if conversation.updated_at else None,
+            })
+
+
 
 
 

@@ -1,0 +1,58 @@
+import json
+import logging
+from typing import AsyncIterator
+
+from fastapi import APIRouter
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.responses import StreamingResponse
+
+from app.graph import runtime
+from app.graph.runtime import graph_service
+from app.schema.chat import ChatRequest
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+def _sse(payload: dict) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+def _sse_error(message: str) -> AsyncIterator[str]:
+    yield "event: error\n"
+    yield _sse({"message": message})
+
+@router.get("/api/chat")
+async def chat(req: ChatRequest):
+    async def event_stream() -> AsyncIterator[str]:
+        try:
+            async for event in graph_service.stream_turn(req.user_id, req.message, req.conversation_id):
+                if event["type"] == "tool":
+                    yield _sse({"event": "tool", "name": event["name"]})
+                elif event["type"] == "delta":
+                    yield _sse({"delta": event["text"]})
+                elif event["type"] == "citations":
+                    yield _sse({"event": "citations", "items": event["items"]})
+                elif event["type"] == "interrupt":
+                    yield _sse({"event": "interrupt",
+                               **{k: v for k, v in event.items() if k != "type"}})
+                elif event["type"] == "actions":
+                    yield _sse({"event": "actions", "items": event["items"]})
+                elif event["type"] == "done":
+                    yield _sse({"event": "done", "conversation_id": event["conversation_id"]})
+        except runtime.ConversationNotFound:
+            for f in _sse_error("会话不存在"):
+                yield f
+            return
+        except SQLAlchemyError:
+            logger.exception("数据库错误 user_id=%s", req.user_id)
+            for f in _sse_error("数据库暂时不可用 请稍后重试"):
+                yield f
+            return
+        except Exception:
+            logger.exception("图编排失败 user_id=%s", req.user_id)
+            for f in _sse_error("上游模型暂时不可用,请稍后重试"):
+                yield f
+            return
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
